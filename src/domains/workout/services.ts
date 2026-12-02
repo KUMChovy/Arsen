@@ -417,83 +417,65 @@ export async function completeSessionForDay(input: {
   })
 }
 
-export type SessionWeightProposal = {
-  exerciseId: string
-  name: string
-  previousWeightKg: number
-  proposedWeightKg: number
-  setId: string
-}
+export async function applyLastCompletedSessionToRoutine(input: {
+  date: string
+  dayId: string
+  routineId: string
+}) {
+  if (!trainingDateSchema.safeParse(input.date).success) throw new Error('La fecha de entrenamiento no es válida')
 
-export async function getSessionWeightProposals(sessionId: string): Promise<SessionWeightProposal[]> {
-  const session = await db.workoutSessions.get(sessionId)
-  if (!session || session.status !== 'completed') return []
-  const logs = await db.exerciseLogs.where('sessionId').equals(sessionId).toArray()
-  const proposals: SessionWeightProposal[] = []
-  for (const log of logs) {
-    const exercise = await db.routineExercises.get(log.routineExerciseId)
-    if (!exercise || exercise.routineId !== session.routineId || exercise.dayId !== session.dayId) continue
-    const sets = await db.setLogs.where('exerciseLogId').equals(log.id).filter((set) => set.kind === 'main').sortBy('order')
-    const last = sets.at(-1)
-    if (last && Number.isFinite(last.weightKg) && last.weightKg >= 0 && last.weightKg !== exercise.currentWeightKg) proposals.push({ exerciseId: exercise.id, name: exercise.name, previousWeightKg: exercise.currentWeightKg, proposedWeightKg: last.weightKg, setId: last.id })
-  }
-  return proposals
-}
+  await db.transaction('rw', [db.workoutSessions, db.routines, db.routineDays, db.routineExercises, db.exerciseLogs, db.setLogs], async () => {
+    const [routine, day] = await Promise.all([
+      db.routines.get(input.routineId),
+      db.routineDays.get(input.dayId),
+    ])
+    if (!routine || !day || day.routineId !== routine.id) throw new Error('El día no pertenece a una rutina válida')
 
-export async function applySessionWeightsToRoutine(sessionId: string, proposals: SessionWeightProposal[]) {
-  await db.transaction('rw', [db.workoutSessions, db.exerciseLogs, db.setLogs, db.routineExercises], async () => {
-    if (new Set(proposals.map((proposal) => proposal.exerciseId)).size !== proposals.length) throw new Error('Selección duplicada')
-    const current = await getSessionWeightProposals(sessionId)
-    for (const proposal of proposals) {
-      if (!current.some((candidate) => candidate.exerciseId === proposal.exerciseId && candidate.setId === proposal.setId && candidate.previousWeightKg === proposal.previousWeightKg && candidate.proposedWeightKg === proposal.proposedWeightKg)) {
-        throw new Error('Los datos cambiaron. Revisa nuevamente la propuesta.')
-      }
+    const sessions = await db.workoutSessions.where('routineId').equals(routine.id).filter((session) =>
+      session.dayId === day.id && session.date <= input.date && session.status === 'completed',
+    ).toArray()
+    const lastSession = sessions.sort((a, b) => b.date.localeCompare(a.date))[0]
+    if (!lastSession) return
+
+    const [exercises, logs] = await Promise.all([
+      db.routineExercises.where('dayId').equals(day.id).toArray(),
+      db.exerciseLogs.where('sessionId').equals(lastSession.id).toArray(),
+    ])
+    const exercisesById = new Map(exercises.filter((exercise) => exercise.routineId === routine.id).map((exercise) => [exercise.id, exercise]))
+    const logsByExerciseId = new Map(logs.filter((log) => exercisesById.has(log.routineExerciseId)).map((log) => [log.routineExerciseId, log]))
+    if (logsByExerciseId.size === 0) return
+
+    const sets = await db.setLogs.where('exerciseLogId').anyOf([...logsByExerciseId.values()].map((log) => log.id)).toArray()
+    const setsByLogId = new Map<string, SetLog[]>()
+    for (const set of sets) {
+      if (set.kind !== 'main') continue
+      const exerciseSets = setsByLogId.get(set.exerciseLogId)
+      if (exerciseSets) exerciseSets.push(set)
+      else setsByLogId.set(set.exerciseLogId, [set])
     }
+
     const now = new Date().toISOString()
-    await Promise.all(proposals.map((proposal) => db.routineExercises.update(proposal.exerciseId, { currentWeightKg: proposal.proposedWeightKg, updatedAt: now })))
-  })
-}
+    for (const [exerciseId, log] of logsByExerciseId) {
+      const exercise = exercisesById.get(exerciseId)
+      const mainSets = (setsByLogId.get(log.id) ?? []).sort((a, b) => a.order - b.order)
+      if (!exercise || mainSets.length === 0) continue
 
-export type SessionTargetProposal = {
-  exerciseId: string
-  name: string
-  field: 'sets' | 'reps'
-  previous: string
-  proposed: string
-}
+      const lastSet = mainSets.at(-1)!
+      const hasValidWeight = Number.isFinite(lastSet.weightKg) && lastSet.weightKg >= 0
+      const hasValidReps = mainSets.every((set) => Number.isInteger(set.reps) && set.reps > 0)
+      const changes = {
+        ...(hasValidWeight ? { currentWeightKg: lastSet.weightKg } : {}),
+        ...(hasValidReps ? {
+          targetSets: mainSets.length,
+          repsMin: Math.min(...mainSets.map((set) => set.reps)),
+          repsMax: Math.max(...mainSets.map((set) => set.reps)),
+        } : {}),
+      }
+      if (Object.entries(changes).every(([key, value]) => exercise[key as keyof RoutineExercise] === value)) continue
 
-export async function getSessionTargetProposals(sessionId: string): Promise<SessionTargetProposal[]> {
-  const session = await db.workoutSessions.get(sessionId)
-  if (!session || session.status !== 'completed') return []
-  const logs = await db.exerciseLogs.where('sessionId').equals(sessionId).toArray()
-  const proposals: SessionTargetProposal[] = []
-  for (const log of logs) {
-    const exercise = await db.routineExercises.get(log.routineExerciseId)
-    if (!exercise || exercise.routineId !== session.routineId || exercise.dayId !== session.dayId) continue
-    const sets = await db.setLogs.where('exerciseLogId').equals(log.id).filter((set) => set.kind === 'main').toArray()
-    if (!sets.length || sets.some((set) => !Number.isInteger(set.reps) || set.reps <= 0)) continue
-    const previousSets = String(exercise.targetSets)
-    const proposedSets = String(sets.length)
-    const previousReps = `${exercise.repsMin}–${exercise.repsMax}`
-    const proposedReps = `${Math.min(...sets.map((set) => set.reps))}–${Math.max(...sets.map((set) => set.reps))}`
-    if (previousSets !== proposedSets) proposals.push({ exerciseId: exercise.id, name: exercise.name, field: 'sets', previous: previousSets, proposed: proposedSets })
-    if (previousReps !== proposedReps) proposals.push({ exerciseId: exercise.id, name: exercise.name, field: 'reps', previous: previousReps, proposed: proposedReps })
-  }
-  return proposals
-}
-
-export async function applySessionTargetsToRoutine(sessionId: string, proposals: SessionTargetProposal[]) {
-  await db.transaction('rw', [db.workoutSessions, db.exerciseLogs, db.setLogs, db.routineExercises], async () => {
-    if (new Set(proposals.map((item) => `${item.exerciseId}:${item.field}`)).size !== proposals.length) throw new Error('Selección duplicada')
-    const current = await getSessionTargetProposals(sessionId)
-    for (const proposal of proposals) {
-      if (!current.some((item) => item.exerciseId === proposal.exerciseId && item.field === proposal.field && item.previous === proposal.previous && item.proposed === proposal.proposed)) throw new Error('Los datos cambiaron. Revisa nuevamente la propuesta.')
-    }
-    for (const proposal of proposals) {
-      const [first, second] = proposal.proposed.split('–').map(Number)
-      await db.routineExercises.update(proposal.exerciseId, proposal.field === 'sets'
-        ? { targetSets: first, updatedAt: new Date().toISOString() }
-        : { repsMin: first, repsMax: second, updatedAt: new Date().toISOString() })
+      const updated = { ...exercise, ...changes, updatedAt: now }
+      if (!routineExerciseEntitySchema.safeParse(updated).success) throw new Error('La configuración del ejercicio no es válida')
+      await db.routineExercises.update(exercise.id, { ...changes, updatedAt: now })
     }
   })
 }

@@ -8,7 +8,7 @@ import { WorkoutPage } from './WorkoutPage'
 import type { RoutineDay, RoutineExercise } from '../../routine/types'
 import type { DropSetLog, ExerciseLog, LastSessionReference, SetLog, WorkoutSession } from '../types'
 import { confirmDanger } from '../../../shared/utils/alerts'
-import { completeSessionForDay, deleteMainSet, registerWarmupForExercise, skipRoutineExerciseForDay, updateSessionExercisePlan, updateSetWithDrops } from '../services'
+import { applyLastCompletedSessionToRoutine, completeSessionForDay, deleteMainSet, registerWarmupForExercise, skipRoutineExerciseForDay, updateSessionExercisePlan, updateSetWithDrops } from '../services'
 import { setActiveRoutine } from '../../routine/services'
 import type { DeloadOverview } from '../../settings/types'
 
@@ -23,6 +23,7 @@ const workoutMocks = vi.hoisted(() => ({
   setLogs: [] as SetLog[],
   dropSets: [] as DropSetLog[],
   sessionStatus: 'draft' as WorkoutSession['status'],
+  hasSession: true,
   exerciseSkipped: false,
   allDone: false,
   sessionExercises: null as RoutineExercise[] | null,
@@ -88,7 +89,9 @@ vi.mock('../../routine/hooks', () => ({
 vi.mock('../hooks', () => ({
   useDeloadOverview: () => workoutMocks.deloadOverview,
   usePendingWorkoutSessions: () => workoutMocks.pendingSessions,
-  useWeightIncreaseRecommendations: () => workoutMocks.weightIncreaseRecommendations,
+  useWeightIncreaseRecommendations: (exercises: RoutineExercise[]) => exercises.some((item) => item.targetSets === 2 && item.repsMax === 12)
+    ? [weightIncreaseRecommendation]
+    : workoutMocks.weightIncreaseRecommendations,
   useWorkoutRotationStatus: () => workoutMocks.rotationStatus,
   useLastSessionReferencesForDay: () => workoutMocks.lastSessionReferences,
   useWorkoutProgress: () => ({
@@ -101,12 +104,12 @@ vi.mock('../hooks', () => ({
     inProgressCount: 1,
     pendingCount: 0,
     progress: {
-      session: {
+      session: workoutMocks.hasSession ? {
         id: 'session-1',
         notes: 'Sesion inicial',
         status: workoutMocks.sessionStatus,
         sessionExercises: workoutMocks.sessionExercises ?? undefined,
-      },
+      } : null,
     },
     setLogs: workoutMocks.setLogs,
     setsByExerciseLogId: new Map([
@@ -120,10 +123,7 @@ vi.mock('../hooks', () => ({
 
 vi.mock('../services', () => ({
   addDropSet: vi.fn(() => Promise.resolve()),
-  getSessionWeightProposals: vi.fn(() => Promise.resolve([{ exerciseId: 'exercise-1', name: 'Press', previousWeightKg: 60, proposedWeightKg: 70, setId: 'set-1' }])),
-  applySessionWeightsToRoutine: vi.fn(() => Promise.resolve()),
-  getSessionTargetProposals: vi.fn(() => Promise.resolve([{ exerciseId: 'exercise-1', name: 'Press', field: 'sets', previous: '3', proposed: '2' }])),
-  applySessionTargetsToRoutine: vi.fn(() => Promise.resolve()),
+  applyLastCompletedSessionToRoutine: vi.fn(() => Promise.resolve()),
   completeSessionForDay: vi.fn(() => Promise.resolve('session-1')),
   deleteDropSet: vi.fn(() => Promise.resolve()),
   deleteMainSet: vi.fn(() => Promise.resolve()),
@@ -178,6 +178,7 @@ describe('WorkoutPage', () => {
     workoutMocks.dropSets = []
     workoutMocks.healthEnabled = false
     workoutMocks.sessionStatus = 'draft'
+    workoutMocks.hasSession = true
     workoutMocks.exerciseSkipped = false
     workoutMocks.allDone = false
     workoutMocks.sessionExercises = null
@@ -207,6 +208,10 @@ describe('WorkoutPage', () => {
     exercise.equipment = 'Barra'
     exercise.loadMode = 'split'
     exercise.barWeightKg = 20
+    exercise.currentWeightKg = 60
+    exercise.targetSets = 4
+    exercise.repsMin = 8
+    exercise.repsMax = 10
     exercise.warmupProtocol = 'none'
   })
 
@@ -229,13 +234,53 @@ describe('WorkoutPage', () => {
     expect(screen.getByText(/sesión finalizada/i)).toBeInTheDocument()
   })
 
-  it('offers a review of routine weight changes after a session is completed', async () => {
+  it('removes the routine review after a session is completed', () => {
     workoutMocks.sessionStatus = 'completed'
     render(<WorkoutPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Actualizar rutina con esta sesión' }))
-    expect(await screen.findByRole('checkbox', { name: /Press.*60/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Confirmar cambios' })).toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: /Press.*Series/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Actualizar rutina con esta sesión' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /Press.*60/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Finalizar sesion' })).toBeInTheDocument()
+  })
+
+  it('updates the routine from saved history before rendering warmup and progression values', async () => {
+    let resolveSync!: () => void
+    const syncPending = new Promise<void>((resolve) => { resolveSync = resolve })
+    vi.mocked(applyLastCompletedSessionToRoutine).mockImplementationOnce(async () => {
+      await syncPending
+      exercise.currentWeightKg = 80
+      exercise.targetSets = 2
+      exercise.repsMin = 12
+      exercise.repsMax = 12
+      exercise.warmupProtocol = 'hypertrophy'
+    })
+
+    render(<WorkoutPage />)
+
+    await waitFor(() => expect(applyLastCompletedSessionToRoutine).toHaveBeenCalledWith({ date: '2026-07-20', dayId: day.id, routineId: routine.id }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Actualizando la rutina con el historial')
+    resolveSync()
+    expect(await screen.findByText('Listo para subir peso')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Calentamiento'))
+    const warmup = screen.getByText('Calentamiento').closest('details')
+    expect(warmup).toHaveTextContent('40 kg')
+    expect(warmup).toHaveTextContent('10 reps')
+    expect(warmup).toHaveTextContent('56 kg')
+    expect(warmup).toHaveTextContent('5 reps')
+  })
+
+  it('reports when history cannot update the routine', async () => {
+    workoutMocks.hasSession = false
+    vi.mocked(applyLastCompletedSessionToRoutine).mockRejectedValueOnce(new Error('No se pudo guardar el historial'))
+
+    render(<WorkoutPage />)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('No se pudo guardar el historial')
+  })
+
+  it.each(['draft', 'completed'] as const)('syncs saved history when today has a %s session', async (status) => {
+    workoutMocks.sessionStatus = status
+    render(<WorkoutPage />)
+    await waitFor(() => expect(applyLastCompletedSessionToRoutine).toHaveBeenCalledWith({ date: '2026-07-20', dayId: day.id, routineId: routine.id }))
   })
 
   it('keeps secondary state statistics collapsed until requested', () => {

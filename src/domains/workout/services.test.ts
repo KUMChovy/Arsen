@@ -3,7 +3,7 @@ import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../../db/schema'
 import type { RoutineExercise } from '../routine/types'
-import { addDropSet, applySessionTargetsToRoutine, applySessionWeightsToRoutine, completeSessionForDay, deleteMainSet, deleteHistoricalExercise, deleteWorkoutSession, duplicateSessionAsDraft, ensureExerciseLog, getOrCreateSessionForDay, getSessionTargetProposals, getSessionWeightProposals, moveHistoricalSet, moveMainSetToExercise, registerMainSetForExercise, registerWarmupForExercise, saveMainSet, skipExercise, skipRoutineExerciseForDay, updateDropSet, updateExerciseNotesForDay, updateHistoricalSession, updateHistoricalSet, updateSessionExercisePlan, updateSessionNotesForDay, updateSetWithDrops } from './services'
+import { addDropSet, applyLastCompletedSessionToRoutine, completeSessionForDay, deleteMainSet, deleteHistoricalExercise, deleteWorkoutSession, duplicateSessionAsDraft, ensureExerciseLog, getOrCreateSessionForDay, moveHistoricalSet, moveMainSetToExercise, registerMainSetForExercise, registerWarmupForExercise, saveMainSet, skipExercise, skipRoutineExerciseForDay, updateDropSet, updateExerciseNotesForDay, updateHistoricalSession, updateHistoricalSet, updateSessionExercisePlan, updateSessionNotesForDay, updateSetWithDrops } from './services'
 
 async function resetDb() {
   db.close()
@@ -70,6 +70,103 @@ describe('workout services snapshots', () => {
   it('does not create a session for a missing routine and day', async () => {
     await expect(getOrCreateSessionForDay({ date: '2026-08-11', dayId: 'missing-day', displayUnit: 'kg', routineId: 'missing-routine' })).rejects.toThrow()
     expect(await db.workoutSessions.count()).toBe(0)
+  })
+
+  it('applies the latest earlier completed day values from main sets only', async () => {
+    const exercise = routineExercise()
+    await db.routineExercises.put(exercise)
+    const common = { date: '2026-08-10', dayId: exercise.dayId, displayUnit: 'kg' as const, exercise, routineId: exercise.routineId }
+    await registerMainSetForExercise({ ...common, reps: 9, rir: 2, weightKg: 70, dropSet: { reps: 5, rir: 1, weightKg: 30 } })
+    await registerMainSetForExercise({ ...common, reps: 11, rir: 1, weightKg: 75 })
+    await completeSessionForDay(common)
+
+    await applyLastCompletedSessionToRoutine({ date: '2026-08-11', dayId: exercise.dayId, routineId: exercise.routineId })
+
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 75, targetSets: 2, repsMin: 9, repsMax: 11 })
+  })
+
+  it('ignores sessions from another routine or day, later dates, and drafts', async () => {
+    const exercise = routineExercise()
+    await db.routineExercises.put(exercise)
+    const old = { date: '2026-08-08', dayId: exercise.dayId, displayUnit: 'kg' as const, exercise, routineId: exercise.routineId }
+    await registerMainSetForExercise({ ...old, reps: 8, rir: 2, weightKg: 50 })
+    await completeSessionForDay(old)
+    const draft = { ...old, date: '2026-08-10' }
+    await registerMainSetForExercise({ ...draft, reps: 10, rir: 2, weightKg: 80 })
+    const otherDay = { ...old, dayId: 'day-2', date: '2026-08-10' }
+    await db.routineDays.add({ id: 'day-2', routineId: exercise.routineId, name: 'Día 2', description: '', weekday: null, order: 1, createdAt: exercise.createdAt, updatedAt: exercise.updatedAt })
+    const otherDayExercise = routineExercise({ id: 'exercise-day-2', dayId: 'day-2' })
+    await db.routineExercises.put(otherDayExercise)
+    await registerMainSetForExercise({ ...otherDay, exercise: otherDayExercise, reps: 12, rir: 1, weightKg: 90 })
+    await completeSessionForDay(otherDay)
+    await db.routines.add({ id: 'routine-2', name: 'Otra rutina', isActive: false, createdAt: exercise.createdAt, updatedAt: exercise.updatedAt })
+    await db.routineDays.add({ id: 'day-3', routineId: 'routine-2', name: 'Otro día', description: '', weekday: null, order: 0, createdAt: exercise.createdAt, updatedAt: exercise.updatedAt })
+    const otherRoutineExercise = routineExercise({ id: 'exercise-routine-2', routineId: 'routine-2', dayId: 'day-3' })
+    await db.routineExercises.put(otherRoutineExercise)
+    const otherRoutine = { ...old, routineId: 'routine-2', dayId: 'day-3', date: '2026-08-10', exercise: otherRoutineExercise }
+    await registerMainSetForExercise({ ...otherRoutine, reps: 13, rir: 1, weightKg: 95 })
+    await completeSessionForDay(otherRoutine)
+    const future = { ...old, date: '2026-08-12' }
+    await registerMainSetForExercise({ ...future, reps: 14, rir: 1, weightKg: 100 })
+    await completeSessionForDay(future)
+
+    await applyLastCompletedSessionToRoutine({ date: '2026-08-11', dayId: exercise.dayId, routineId: exercise.routineId })
+
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 50, targetSets: 1, repsMin: 8, repsMax: 8 })
+  })
+
+  it('preserves routine values when the latest completed session has no valid main-set data', async () => {
+    const exercise = routineExercise()
+    await db.routineExercises.put(exercise)
+    const input = { date: '2026-08-10', dayId: exercise.dayId, displayUnit: 'kg' as const, routineId: exercise.routineId }
+    const sessionId = await getOrCreateSessionForDay(input)
+    const logId = await ensureExerciseLog(sessionId, exercise)
+    await db.setLogs.add({ id: 'invalid-main', exerciseLogId: logId, kind: 'main', order: 0, weightKg: -1, displayUnit: 'kg', reps: 0, rir: 0, createdAt: exercise.createdAt, updatedAt: exercise.updatedAt })
+    await completeSessionForDay(input)
+
+    await applyLastCompletedSessionToRoutine({ date: '2026-08-11', dayId: exercise.dayId, routineId: exercise.routineId })
+
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 60, targetSets: 3, repsMin: 8, repsMax: 10 })
+  })
+
+  it('updates from saved history when today has a draft and preserves its snapshot', async () => {
+    const exercise = routineExercise()
+    await db.routineExercises.put(exercise)
+    const previous = { date: '2026-08-10', dayId: exercise.dayId, displayUnit: 'kg' as const, exercise, routineId: exercise.routineId }
+    await registerMainSetForExercise({ ...previous, reps: 12, rir: 1, weightKg: 80 })
+    await completeSessionForDay(previous)
+    const current = { date: '2026-08-11', dayId: exercise.dayId, displayUnit: 'kg' as const, routineId: exercise.routineId }
+    await getOrCreateSessionForDay(current)
+    const snapshot = (await db.workoutSessions.where('[date+dayId]').equals([current.date, current.dayId]).first())?.sessionExercises
+
+    await applyLastCompletedSessionToRoutine(current)
+
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 80, targetSets: 1, repsMin: 12, repsMax: 12 })
+    expect((await db.workoutSessions.where('[date+dayId]').equals([current.date, current.dayId]).first())?.sessionExercises).toEqual(snapshot)
+  })
+
+  it('updates immediately from a completed session on the requested date', async () => {
+    const exercise = routineExercise()
+    await db.routineExercises.put(exercise)
+    const today = { date: '2026-08-11', dayId: exercise.dayId, displayUnit: 'kg' as const, exercise, routineId: exercise.routineId }
+    await registerMainSetForExercise({ ...today, reps: 9, rir: 1, weightKg: 77.5 })
+    await completeSessionForDay(today)
+
+    await applyLastCompletedSessionToRoutine({ date: today.date, dayId: today.dayId, routineId: today.routineId })
+
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 77.5, targetSets: 1, repsMin: 9, repsMax: 9 })
+  })
+
+  it('does not rewrite unchanged derived routine values', async () => {
+    const exercise = routineExercise({ currentWeightKg: 70, targetSets: 1, repsMin: 8, repsMax: 8 })
+    await db.routineExercises.put(exercise)
+    const input = { date: '2026-08-10', dayId: exercise.dayId, displayUnit: 'kg' as const, exercise, routineId: exercise.routineId }
+    await registerMainSetForExercise({ ...input, reps: 8, rir: 2, weightKg: 70 })
+    await completeSessionForDay(input)
+
+    await applyLastCompletedSessionToRoutine({ date: '2026-08-11', dayId: exercise.dayId, routineId: exercise.routineId })
+
+    expect(await db.routineExercises.get(exercise.id)).toEqual(exercise)
   })
 
   it('rejects a main set whose exercise log does not exist', async () => {
@@ -313,61 +410,6 @@ describe('workout services snapshots', () => {
     await db.routineExercises.update(exercise.id, { targetSets: 9 })
     expect(await db.workoutSessions.get(result.sessionId)).toMatchObject({ routineName: 'Original', dayName: 'Día original', sessionExercises: [{ id: exercise.id, targetSets: 3 }] })
     expect((await db.routineExercises.get(exercise.id))?.currentWeightKg).toBe(60)
-  })
-
-  it('applies only confirmed weight proposals and refuses stale proposals', async () => {
-    const first = routineExercise()
-    const second = routineExercise({ id: 'exercise-2', name: 'Remo', order: 1, currentWeightKg: 30 })
-    await db.routineExercises.bulkPut([first, second])
-    const common = { date: '2026-08-11', dayId: first.dayId, displayUnit: 'kg' as const, routineId: first.routineId }
-    const result = await registerMainSetForExercise({ ...common, exercise: first, reps: 8, rir: 1, weightKg: 70 })
-    await registerMainSetForExercise({ ...common, exercise: second, reps: 8, rir: 1, weightKg: 40 })
-    await completeSessionForDay(common)
-    const proposals = await getSessionWeightProposals(result.sessionId)
-    expect(proposals).toHaveLength(2)
-    const firstProposal = proposals.find((proposal) => proposal.exerciseId === first.id)!
-    await applySessionWeightsToRoutine(result.sessionId, [firstProposal])
-    expect((await db.routineExercises.get(first.id))?.currentWeightKg).toBe(70)
-    expect((await db.routineExercises.get(second.id))?.currentWeightKg).toBe(30)
-    await expect(applySessionWeightsToRoutine(result.sessionId, [firstProposal])).rejects.toThrow()
-  })
-
-  it('offers completed main sets and rep ranges independently and applies only the selected target', async () => {
-    const exercise = routineExercise({ targetSets: 3, repsMin: 8, repsMax: 10 })
-    await db.routineExercises.put(exercise)
-    const common = { date: '2026-08-11', dayId: exercise.dayId, displayUnit: 'kg' as const, routineId: exercise.routineId }
-    const result = await registerMainSetForExercise({ ...common, exercise, reps: 6, rir: 1, weightKg: 60 })
-    await registerMainSetForExercise({ ...common, exercise, reps: 7, rir: 1, weightKg: 60 })
-    await completeSessionForDay(common)
-    const proposals = await getSessionTargetProposals(result.sessionId)
-    expect(proposals).toEqual(expect.arrayContaining([
-      expect.objectContaining({ field: 'sets', previous: '3', proposed: '2' }),
-      expect.objectContaining({ field: 'reps', previous: '8–10', proposed: '6–7' }),
-    ]))
-    const reps = proposals.find((proposal) => proposal.field === 'reps')!
-    await applySessionTargetsToRoutine(result.sessionId, [reps])
-    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ targetSets: 3, repsMin: 6, repsMax: 7 })
-    await expect(applySessionTargetsToRoutine(result.sessionId, [reps])).rejects.toThrow()
-  })
-
-  it('does not propose invalid targets from imported sets with invalid repetitions', async () => {
-    const exercise = routineExercise()
-    await db.routineExercises.put(exercise)
-    const common = { date: '2026-08-11', dayId: exercise.dayId, displayUnit: 'kg' as const, routineId: exercise.routineId }
-    const result = await registerMainSetForExercise({ ...common, exercise, reps: 8, rir: 1, weightKg: 60 })
-    await db.setLogs.update(result.setLogId, { reps: 0 })
-    await completeSessionForDay(common)
-    expect(await getSessionTargetProposals(result.sessionId)).toEqual([])
-  })
-
-  it('does not propose an invalid stored weight for a routine', async () => {
-    const exercise = routineExercise()
-    await db.routineExercises.put(exercise)
-    const input = { date: '2026-08-11', dayId: exercise.dayId, displayUnit: 'kg' as const, routineId: exercise.routineId }
-    const recorded = await registerMainSetForExercise({ ...input, exercise, reps: 8, rir: 1, weightKg: 70 })
-    await completeSessionForDay(input)
-    await db.setLogs.update(recorded.setLogId, { weightKg: -1 })
-    expect(await getSessionWeightProposals(recorded.sessionId)).toEqual([])
   })
 
   it('rejects a session request for an existing day owned by another routine', async () => {

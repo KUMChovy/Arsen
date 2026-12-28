@@ -1,7 +1,7 @@
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 
-def arsenPackageSuffix = (project.findProperty('arsenPackageSuffix') ?: 'v4').toString()
+def arsenPackageSuffix = (project.findProperty('arsenPackageSuffix') ?: 'v12').toString()
 def arsenVersionCode = (project.findProperty('arsenVersionCode') ?: (arsenPackageSuffix.replaceAll('[^0-9]', '') ?: '4')).toInteger()
 def webBuildIndex = file("$rootDir/../dist/index.html")
 def packagedWebIndex = file("$projectDir/src/main/assets/public/index.html")

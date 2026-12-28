@@ -13,20 +13,20 @@
 ## Restricciones globales
 
 - Sesiones nuevas toman como referencia la sesión completada anterior del mismo `routineId` y `dayId`.
-- Solo series principales cuentan; la última serie principal da el peso, su cantidad da `targetSets` y sus repeticiones válidas dan `repsMin`/`repsMax`.
+- Solo series principales cuentan; la última serie principal actualiza el peso. `targetSets`, `repsMin`, `repsMax` y `recommendedRir` permanecen definidos por la persona.
 - Sesiones existentes y snapshots históricos permanecen estables.
 - Peso almacenado siempre en kg; la UI usa las conversiones existentes.
 - Mantener validación y manejo de errores, interfaz es-MX y diseño mobile-first de hasta 360 px.
 - Sin dependencias nuevas. Sin operaciones Git: la política del repositorio requiere aprobación separada para cada una.
-- El calentamiento y las recomendaciones siguen usando los campos de `RoutineExercise`, ahora actualizados desde historial.
+- El calentamiento y el detalle de rutina reflejan el último peso completado; la progresión usa las metas actuales de `RoutineExercise`.
 
 ## Enfoque de revisión
 
-- Una sesión de otro día, rutina, fecha futura o estado borrador no puede cambiar la rutina: probar selección exacta de la sesión elegible en Task 1.
-- Si no hay series principales válidas, conservar todos los valores existentes: probar historial vacío, sin series y repeticiones inválidas en Task 1.
+- Una sesión de otro día, rutina, fecha futura o estado borrador no puede cambiar el peso: probar selección exacta de la sesión elegible en Task 1.
+- Si no hay peso principal válido, conservar el peso actual y las metas de usuario en Task 1.
 - Un día con sesión ya creada conserva snapshot y rutina, incluso si se reabre: probarlo en Tasks 1 y 2.
-- Los drop sets no alteran cantidad/rango de objetivos ni el peso de referencia: probar sesión con series principales y drop sets en Task 1.
-- Al refrescarse los valores, calentamiento usa el peso y progresión usa objetivos nuevos: probar sus consumidores en Task 2.
+- Los drop sets no alteran el peso de referencia y una sincronización no cambia metas del usuario: probar sesión con series principales y drop sets en Task 1.
+- Al refrescarse el peso, calentamiento y detalle usan el historial; progresión sigue usando las metas de la rutina: probar ambos consumidores en Task 2.
 
 ---
 
@@ -39,10 +39,10 @@
 **Interfaces:**
 - Produce: `applyLastCompletedSessionToRoutine(input: { date: string; dayId: string; routineId: string }): Promise<void>`
 - La función sincroniza también si ya existe una sesión para la fecha solicitada; sus datos y snapshot permanecen intactos.
-- Si hay una sesión completada anterior del mismo día/rutina, aplica por ejercicio peso de la última serie principal, conteo de series principales y rango min/max de reps válidas.
+- Si hay una sesión completada anterior del mismo día/rutina, aplica por ejercicio únicamente el peso de la última serie principal.
 
 - [x] **Paso 1: Escribir pruebas que fallen**
-  - `applies the latest earlier completed day values to the routine exercises`: guarda peso, cantidad de series y rango de reps desde la sesión completada más reciente del día; verifica que solo usa series principales.
+  - `applies the latest earlier completed day values from main sets only`: guarda solo el peso de la última serie principal y conserva series, repeticiones y RIR de la rutina.
   - `ignores other days, routines, future sessions and drafts`: confirma que no elige historial que no corresponde o no está completado.
   - `preserves routine values when the latest completed session has no valid main-set data`: cubre ejercicio ausente, series vacías y reps inválidas.
   - `updates from saved history when today has a draft and preserves its snapshot` y `updates immediately from a completed session on the requested date`: aplica el historial sin alterar snapshots existentes.
@@ -79,7 +79,7 @@
   - `syncs routine values when opening a new workout day`: invoca el servicio con fecha, día y rutina actuales cuando el progreso ya cargó y no hay sesión.
   - `syncs saved history when today has a draft/completed session`: invoca la sincronización aunque exista una sesión.
   - `does not offer routine review after finishing a session`: el botón y panel de cambios ya no se muestran, mientras la finalización normal se conserva.
-  - `uses refreshed routine values for warmups and weight-increase recommendations`: el peso actualizado llega al calentamiento y los objetivos actualizados llegan a la recomendación de aumento.
+  - `uses refreshed routine values for warmups and weight-increase recommendations`: el peso actualizado llega al calentamiento y las metas actuales de la rutina llegan a la recomendación de aumento.
   - `announces routine synchronization and reports a storage error`: el estado de carga y el error usan la región accesible existente.
 
 - [x] **Paso 2: Ejecutar las pruebas y confirmar que fallan**
@@ -91,7 +91,7 @@
   - Mostrar error recuperable si la persistencia falla.
   - Retirar estados, imports, tipos, botón y panel de propuestas de peso/objetivos, junto con componentes y servicios exclusivos del flujo retirado.
   - Quitar pruebas que cubrían la confirmación manual ya eliminada; conservar cobertura del comportamiento automático nuevo.
-  - Mantener el calentamiento y la recomendación conectados a `dayExercises` actualizado por la consulta reactiva.
+  - Mantener el calentamiento conectado al peso histórico y la recomendación conectada a las metas actuales de la rutina.
 
 - [x] **Paso 4: Ejecutar las pruebas y confirmar que pasan**
   - Ejecutar: `pnpm test src/domains/workout/pages/WorkoutPage.test.tsx`
@@ -100,7 +100,7 @@
 ### Task 3: Verificación de producto y APK Android
 
 **Archivos:**
-- Salida generada: `android/app/build/outputs/apk/debug/Arsen-v10-debug.apk`
+- Salida generada: `android/app/build/outputs/apk/debug/Arsen-v12-debug.apk`
 
 - [x] **Paso 1: Ejecutar todas las pruebas**
   - Ejecutar: `pnpm test`
@@ -109,7 +109,7 @@
 - [x] **Paso 2: Generar la APK**
   - Ejecutar: `pnpm cap:build`
   - Esperado: typecheck, build web, service worker, sincronización Capacitor y `assembleDebug` terminan con código 0.
-  - Confirmar que existe `android/app/build/outputs/apk/debug/Arsen-v10-debug.apk`.
+  - Confirmar que existe `android/app/build/outputs/apk/debug/Arsen-v12-debug.apk`.
 
 ## Auto-revisión del plan
 
@@ -120,7 +120,7 @@
 
 ## Resultado de ejecución
 
-- Se ejecutó Vitest directamente (`vitest run`) porque `pnpm` no pudo abrir el bloqueo de su almacén compartido en Windows. Resultado: 171 archivos pasaron, 7 omitidos; 992 pruebas pasaron, 7 omitidas.
-- `tsc -b --pretty false` pasó. `pnpm cap:build` generó la app web, sincronizó Capacitor y creó `android/app/build/outputs/apk/debug/Arsen-v10-debug.apk` (136,674,127 bytes; versión debug 1.0.0-v10, versionCode 20261135). Conserva el applicationId y certificado debug para actualizar instalaciones anteriores.
+- Se ejecutó Vitest directamente (`vitest run`) porque `pnpm` no pudo abrir el bloqueo de su almacén compartido en Windows. Resultado: 171 archivos pasaron, 7 omitidos; 1000 pruebas pasaron, 7 omitidas.
+- `tsc -b --pretty false` pasó. `pnpm cap:build` generó la app web, sincronizó Capacitor y creó `android/app/build/outputs/apk/debug/Arsen-v12-debug.apk` (136,674,675 bytes; versión debug 1.0.0-v12, versionCode 20261137). Conserva el applicationId y certificado debug para actualizar instalaciones anteriores.
 - `git diff --check` pasó; solo mostró avisos de normalización LF/CRLF.
-- Seguimiento: el historial también se aplica al abrir el día si ya hay una sesión de hoy; se incluyen sesiones completadas de la fecha seleccionada y se mantiene intacto su snapshot. APK regenerada como v10 para actualizar v9.
+- Seguimiento: el historial también se aplica al abrir el día si ya hay una sesión de hoy; se incluyen sesiones completadas de la fecha seleccionada y se mantiene intacto su snapshot. APK regenerada como v12 para actualizar v11. El historial edita y refresca peso sin sustituir las metas de la rutina.

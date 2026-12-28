@@ -424,60 +424,52 @@ export async function applyLastCompletedSessionToRoutine(input: {
 }) {
   if (!trainingDateSchema.safeParse(input.date).success) throw new Error('La fecha de entrenamiento no es válida')
 
-  await db.transaction('rw', [db.workoutSessions, db.routines, db.routineDays, db.routineExercises, db.exerciseLogs, db.setLogs], async () => {
-    const [routine, day] = await Promise.all([
-      db.routines.get(input.routineId),
-      db.routineDays.get(input.dayId),
-    ])
-    if (!routine || !day || day.routineId !== routine.id) throw new Error('El día no pertenece a una rutina válida')
+  await db.transaction('rw', [db.workoutSessions, db.routines, db.routineDays, db.routineExercises, db.exerciseLogs, db.setLogs], () =>
+    syncLatestCompletedWeightsInTransaction(input),
+  )
+}
 
-    const sessions = await db.workoutSessions.where('routineId').equals(routine.id).filter((session) =>
-      session.dayId === day.id && session.date <= input.date && session.status === 'completed',
-    ).toArray()
-    const lastSession = sessions.sort((a, b) => b.date.localeCompare(a.date))[0]
-    if (!lastSession) return
+async function syncLatestCompletedWeightsInTransaction(input: { date: string; dayId: string; routineId: string }) {
+  const [routine, day] = await Promise.all([
+    db.routines.get(input.routineId),
+    db.routineDays.get(input.dayId),
+  ])
+  if (!routine || !day || day.routineId !== routine.id) throw new Error('El día no pertenece a una rutina válida')
 
-    const [exercises, logs] = await Promise.all([
-      db.routineExercises.where('dayId').equals(day.id).toArray(),
-      db.exerciseLogs.where('sessionId').equals(lastSession.id).toArray(),
-    ])
-    const exercisesById = new Map(exercises.filter((exercise) => exercise.routineId === routine.id).map((exercise) => [exercise.id, exercise]))
-    const logsByExerciseId = new Map(logs.filter((log) => exercisesById.has(log.routineExerciseId)).map((log) => [log.routineExerciseId, log]))
-    if (logsByExerciseId.size === 0) return
+  const sessions = await db.workoutSessions.where('routineId').equals(routine.id).filter((session) =>
+    session.dayId === day.id && session.date <= input.date && session.status === 'completed',
+  ).toArray()
+  const lastSession = sessions.sort((a, b) => b.date.localeCompare(a.date))[0]
+  if (!lastSession) return
 
-    const sets = await db.setLogs.where('exerciseLogId').anyOf([...logsByExerciseId.values()].map((log) => log.id)).toArray()
-    const setsByLogId = new Map<string, SetLog[]>()
-    for (const set of sets) {
-      if (set.kind !== 'main') continue
-      const exerciseSets = setsByLogId.get(set.exerciseLogId)
-      if (exerciseSets) exerciseSets.push(set)
-      else setsByLogId.set(set.exerciseLogId, [set])
-    }
+  const [exercises, logs] = await Promise.all([
+    db.routineExercises.where('dayId').equals(day.id).toArray(),
+    db.exerciseLogs.where('sessionId').equals(lastSession.id).toArray(),
+  ])
+  const exercisesById = new Map(exercises.filter((exercise) => exercise.routineId === routine.id).map((exercise) => [exercise.id, exercise]))
+  const logsByExerciseId = new Map(logs.filter((log) => exercisesById.has(log.routineExerciseId)).map((log) => [log.routineExerciseId, log]))
+  if (logsByExerciseId.size === 0) return
 
-    const now = new Date().toISOString()
-    for (const [exerciseId, log] of logsByExerciseId) {
-      const exercise = exercisesById.get(exerciseId)
-      const mainSets = (setsByLogId.get(log.id) ?? []).sort((a, b) => a.order - b.order)
-      if (!exercise || mainSets.length === 0) continue
+  const sets = await db.setLogs.where('exerciseLogId').anyOf([...logsByExerciseId.values()].map((log) => log.id)).toArray()
+  const setsByLogId = new Map<string, SetLog[]>()
+  for (const set of sets) {
+    if (set.kind !== 'main') continue
+    const exerciseSets = setsByLogId.get(set.exerciseLogId)
+    if (exerciseSets) exerciseSets.push(set)
+    else setsByLogId.set(set.exerciseLogId, [set])
+  }
 
-      const lastSet = mainSets.at(-1)!
-      const hasValidWeight = Number.isFinite(lastSet.weightKg) && lastSet.weightKg >= 0
-      const hasValidReps = mainSets.every((set) => Number.isInteger(set.reps) && set.reps > 0)
-      const changes = {
-        ...(hasValidWeight ? { currentWeightKg: lastSet.weightKg } : {}),
-        ...(hasValidReps ? {
-          targetSets: mainSets.length,
-          repsMin: Math.min(...mainSets.map((set) => set.reps)),
-          repsMax: Math.max(...mainSets.map((set) => set.reps)),
-        } : {}),
-      }
-      if (Object.entries(changes).every(([key, value]) => exercise[key as keyof RoutineExercise] === value)) continue
+  const now = new Date().toISOString()
+  for (const [exerciseId, log] of logsByExerciseId) {
+    const exercise = exercisesById.get(exerciseId)
+    const mainSets = (setsByLogId.get(log.id) ?? []).sort((a, b) => a.order - b.order)
+    const lastSet = mainSets.at(-1)
+    if (!exercise || !lastSet || !Number.isFinite(lastSet.weightKg) || lastSet.weightKg < 0 || exercise.currentWeightKg === lastSet.weightKg) continue
 
-      const updated = { ...exercise, ...changes, updatedAt: now }
-      if (!routineExerciseEntitySchema.safeParse(updated).success) throw new Error('La configuración del ejercicio no es válida')
-      await db.routineExercises.update(exercise.id, { ...changes, updatedAt: now })
-    }
-  })
+    const updated = { ...exercise, currentWeightKg: lastSet.weightKg, updatedAt: now }
+    if (!routineExerciseEntitySchema.safeParse(updated).success) throw new Error('La configuración del ejercicio no es válida')
+    await db.routineExercises.update(exercise.id, { currentWeightKg: lastSet.weightKg, updatedAt: now })
+  }
 }
 
 export async function reactivateExercise(sessionId: string, routineExerciseId: string) {
@@ -576,7 +568,7 @@ export async function updateHistoricalSet(input: { order?: number; reps: number;
   if (!setMeasurementsSchema.safeParse(input).success || (input.order !== undefined && (!Number.isSafeInteger(input.order) || input.order < 0))) {
     throw new Error('Los datos de la serie no son válidos')
   }
-  await db.transaction('rw', [db.setLogs, db.exerciseLogs, db.workoutSessions, db.routineExercises], async () => {
+  await db.transaction('rw', [db.setLogs, db.exerciseLogs, db.workoutSessions, db.routines, db.routineDays, db.routineExercises], async () => {
     const set = await db.setLogs.get(input.setLogId)
     if (!set) throw new Error('Serie no encontrada')
     if (input.order !== undefined) {
@@ -593,6 +585,14 @@ export async function updateHistoricalSet(input: { order?: number; reps: number;
     })
     if (set.kind === 'main') await refreshExerciseState(set.exerciseLogId)
     if (set.kind === 'main') await syncSessionStatusFromExerciseLog(set.exerciseLogId)
+    const log = await db.exerciseLogs.get(set.exerciseLogId)
+    const session = log ? await db.workoutSessions.get(log.sessionId) : undefined
+    if (session) {
+      const [routine, day] = await Promise.all([db.routines.get(session.routineId), db.routineDays.get(session.dayId)])
+      if (routine && day?.routineId === routine.id) {
+        await syncLatestCompletedWeightsInTransaction({ date: localDateKey(new Date()), dayId: session.dayId, routineId: session.routineId })
+      }
+    }
   })
 }
 

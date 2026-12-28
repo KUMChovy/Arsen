@@ -56,7 +56,7 @@ export async function exportFullBackup() {
     },
   }))
 
-  downloadJson(`arsen-backup-${localDateKey(new Date())}.json`, data)
+  await downloadJson(`arsen-backup-${localDateKey(new Date())}.json`, data)
 }
 
 export type BackupImportMode = 'merge' | 'replace'
@@ -152,7 +152,7 @@ export type ProgressExportFilters = {
  */
 export async function exportProgressJson(filters: ProgressExportFilters = {}) {
   const data = await buildProgressExport(filters)
-  downloadJson(progressExportFilename(filters, 'json'), data)
+  await downloadJson(progressExportFilename(filters, 'json'), data)
 }
 
 /**
@@ -164,7 +164,7 @@ export async function exportProgressCsv(filters: ProgressExportFilters = {}) {
   const csv = `\ufeffsep=;
 ${Papa.unparse(rows, { delimiter: ';' })}`
 
-  downloadText(progressExportFilename(filters, 'csv'), csv, 'text/csv;charset=utf-8')
+  await downloadText(progressExportFilename(filters, 'csv'), csv, 'text/csv;charset=utf-8')
 }
 
 export async function buildSessionExport(sessionId: string) {
@@ -189,14 +189,14 @@ export async function buildSessionExport(sessionId: string) {
 
 export async function exportSessionJson(sessionId: string) {
   const data = await buildSessionExport(sessionId)
-  downloadJson(`arsen-sesion-${data.session.date}.json`, data)
+  await downloadJson(`arsen-sesion-${data.session.date}.json`, data)
 }
 
 export async function exportSessionCsv(sessionId: string) {
   const data = await buildSessionExport(sessionId)
   const rows = [CSV_EXPORT_HEADERS, ...data.timeline.flatMap(csvRowsForTimelineRow)]
   const csv = `\ufeffsep=;\n${Papa.unparse(rows, { delimiter: ';' })}`
-  downloadText(`arsen-sesion-${data.session.date}.csv`, csv, 'text/csv;charset=utf-8')
+  await downloadText(`arsen-sesion-${data.session.date}.csv`, csv, 'text/csv;charset=utf-8')
 }
 
 const OPEN_DELOAD_STATUSES = ['suggested', 'scheduled', 'active'] as const

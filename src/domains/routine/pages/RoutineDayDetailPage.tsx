@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronDown, Info, TrendingUp } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import type { WeightIncreaseRecommendation } from '../../../shared/calculations/progression'
 import { normalizeEquipment } from '../../../shared/calculations/equipmentLoad'
@@ -12,8 +12,8 @@ import { formatRestSeconds } from '../../../shared/utils/time'
 import { formatWeight } from '../../../shared/utils/weight'
 import { localDateKey } from '../../../shared/utils/date'
 import { normalizeWarmupProtocol, warmupProtocolLabel } from '../../../shared/calculations/warmups'
-import { useWeightIncreaseRecommendations } from '../../workout/hooks'
-import { getOrCreateSessionForDay } from '../../workout/services'
+import { useLastSessionReferencesForDay, useWeightIncreaseRecommendations } from '../../workout/hooks'
+import { applyLastCompletedSessionToRoutine, getOrCreateSessionForDay } from '../../workout/services'
 import { getAppSettings } from '../../settings/services'
 import { WarmupProtocolInfoSheet } from '../components/WarmupProtocolInfoSheet'
 import { useExerciseAssets, useRoutineDayDetail } from '../hooks'
@@ -30,9 +30,42 @@ export function RoutineDayDetailPage() {
   const [expandedExerciseId, setExpandedExerciseId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
-  const exercises = detail?.exercises ?? []
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const dateKey = localDateKey(new Date())
+  const sourceExercises = detail?.exercises ?? []
+  const lastSessionReferences = useLastSessionReferencesForDay({
+    date: dateKey,
+    dayId: detail?.day.id,
+    exercises: sourceExercises,
+    routineId: detail?.routine?.id,
+  })
+  const historyWeightSignature = sourceExercises.map((exercise) => {
+    const reference = lastSessionReferences.get(exercise.id)
+    const lastSet = reference?.sets.at(-1)?.set
+    return `${exercise.id}:${reference?.date ?? ''}:${lastSet?.id ?? ''}:${lastSet?.weightKg ?? ''}`
+  }).join('|')
+  const exercises = useMemo(() => sourceExercises.map((exercise) => {
+    const lastSet = lastSessionReferences.get(exercise.id)?.sets.at(-1)?.set
+    return lastSet && Number.isFinite(lastSet.weightKg) && lastSet.weightKg >= 0
+      ? { ...exercise, currentWeightKg: lastSet.weightKg }
+      : exercise
+  }), [historyWeightSignature, sourceExercises])
   const recommendationByExerciseId = new Map(useWeightIncreaseRecommendations(exercises).map((recommendation) => [recommendation.exerciseId, recommendation]))
   const dominantMuscle = dominantMuscleForExercises(exercises)
+  const routineSyncAttempts = useRef(new Set<string>())
+  const routineId = detail?.routine?.id
+  const selectedDayId = detail?.day?.id
+  const routineSyncKey = detail?.routine && detail.day
+    ? `${dateKey}:${detail.routine.id}:${detail.day.id}:${historyWeightSignature}`
+    : ''
+
+  useEffect(() => {
+    if (!routineId || !selectedDayId || !routineSyncKey || routineSyncAttempts.current.has(routineSyncKey)) return
+    routineSyncAttempts.current.add(routineSyncKey)
+    setSyncError(null)
+    void applyLastCompletedSessionToRoutine({ date: dateKey, dayId: selectedDayId, routineId })
+      .catch((error: unknown) => setSyncError(error instanceof Error ? error.message : 'No se pudo actualizar el peso desde el historial'))
+  }, [dateKey, routineId, routineSyncKey, selectedDayId])
 
   return (
     <div className="space-y-4">
@@ -42,6 +75,8 @@ export function RoutineDayDetailPage() {
           <span className="sr-only">Volver a rutina</span>
         </Link>
       </PageHeader>
+
+      {syncError ? <p className="text-sm text-red-300" role="alert">{syncError}</p> : null}
 
       <Card className="p-3">
         <div className="flex items-center gap-4">

@@ -35,6 +35,7 @@ const workoutMocks = vi.hoisted(() => ({
     sessionsWithMainSets: [],
     shouldShow: false,
   },
+  receivedProgressionGoals: [] as Array<Pick<RoutineExercise, 'id' | 'recommendedRir' | 'repsMax' | 'repsMin' | 'targetSets'>>,
   weightIncreaseRecommendations: [] as WeightIncreaseRecommendation[],
   lastSessionReferences: new Map<string, LastSessionReference>(),
   deloadOverview: {
@@ -89,9 +90,12 @@ vi.mock('../../routine/hooks', () => ({
 vi.mock('../hooks', () => ({
   useDeloadOverview: () => workoutMocks.deloadOverview,
   usePendingWorkoutSessions: () => workoutMocks.pendingSessions,
-  useWeightIncreaseRecommendations: (exercises: RoutineExercise[]) => exercises.some((item) => item.targetSets === 2 && item.repsMax === 12)
-    ? [weightIncreaseRecommendation]
-    : workoutMocks.weightIncreaseRecommendations,
+  useWeightIncreaseRecommendations: (exercises: RoutineExercise[]) => {
+    workoutMocks.receivedProgressionGoals = exercises.map(({ id, recommendedRir, repsMax, repsMin, targetSets }) => ({ id, recommendedRir, repsMax, repsMin, targetSets }))
+    return exercises.some((item) => item.id === 'exercise-1' && item.targetSets === 4 && item.repsMax === 10 && item.recommendedRir === 2)
+      ? workoutMocks.weightIncreaseRecommendations.filter((recommendation) => exercises.some((item) => item.id === recommendation.exerciseId))
+      : workoutMocks.weightIncreaseRecommendations
+  },
   useWorkoutRotationStatus: () => workoutMocks.rotationStatus,
   useLastSessionReferencesForDay: () => workoutMocks.lastSessionReferences,
   useWorkoutProgress: () => ({
@@ -190,6 +194,7 @@ describe('WorkoutPage', () => {
       sessionsWithMainSets: [],
       shouldShow: false,
     }
+    workoutMocks.receivedProgressionGoals = []
     workoutMocks.weightIncreaseRecommendations = []
     workoutMocks.lastSessionReferences = new Map()
     workoutMocks.deloadOverview = {
@@ -243,14 +248,12 @@ describe('WorkoutPage', () => {
   })
 
   it('updates the routine from saved history before rendering warmup and progression values', async () => {
+    workoutMocks.weightIncreaseRecommendations = [weightIncreaseRecommendation]
     let resolveSync!: () => void
     const syncPending = new Promise<void>((resolve) => { resolveSync = resolve })
     vi.mocked(applyLastCompletedSessionToRoutine).mockImplementationOnce(async () => {
       await syncPending
       exercise.currentWeightKg = 80
-      exercise.targetSets = 2
-      exercise.repsMin = 12
-      exercise.repsMax = 12
       exercise.warmupProtocol = 'hypertrophy'
     })
 
@@ -266,6 +269,38 @@ describe('WorkoutPage', () => {
     expect(warmup).toHaveTextContent('10 reps')
     expect(warmup).toHaveTextContent('56 kg')
     expect(warmup).toHaveTextContent('5 reps')
+  })
+
+  it('uses the latest saved session weight for warmups without changing the routine goals', () => {
+    exercise.warmupProtocol = 'hypertrophy'
+    workoutMocks.sessionExercises = [{ ...exercise, currentWeightKg: 60 }]
+    workoutMocks.lastSessionReferences = new Map([[exercise.id, {
+      date: '2026-07-19',
+      sets: [{ dropSets: [], set: { ...setLog, weightKg: 72.5 } }],
+    }]])
+
+    render(<WorkoutPage />)
+
+    fireEvent.click(screen.getByText('Calentamiento'))
+    const warmup = screen.getByText('Calentamiento').closest('details')
+    expect(warmup).toHaveTextContent('36.5 kg')
+    expect(warmup).toHaveTextContent('51 kg')
+    expect(exercise).toMatchObject({ targetSets: 4, repsMin: 8, repsMax: 10, recommendedRir: 2 })
+  })
+
+  it('evaluates weight increase using the current routine goals instead of an old session snapshot', () => {
+    workoutMocks.sessionExercises = [{ ...exercise, targetSets: 1, repsMin: 14, repsMax: 14, recommendedRir: 0 }]
+    workoutMocks.weightIncreaseRecommendations = [weightIncreaseRecommendation]
+
+    render(<WorkoutPage />)
+
+    expect(screen.getByText('Listo para subir peso')).toBeInTheDocument()
+    expect(workoutMocks.receivedProgressionGoals.find((goals) => goals.id === exercise.id)).toMatchObject({
+      targetSets: 4,
+      repsMin: 8,
+      repsMax: 10,
+      recommendedRir: 2,
+    })
   })
 
   it('reports when history cannot update the routine', async () => {

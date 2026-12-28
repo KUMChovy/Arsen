@@ -49,7 +49,7 @@ export async function getLastSessionReferencesForDay(input: {
 
   const exerciseIds = input.exercises.map((exercise) => exercise.id)
   const sessions = (await db.workoutSessions.where('routineId').equals(input.routineId).toArray())
-    .filter((session) => session.dayId === input.dayId && session.date < input.date)
+    .filter((session) => session.dayId === input.dayId && session.date <= input.date && session.status === 'completed')
     .sort((a, b) => b.date.localeCompare(a.date))
   if (sessions.length === 0) return new Map<string, LastSessionReference>()
 
@@ -131,7 +131,7 @@ export async function getWeightIncreaseRecommendations(exercises: RoutineExercis
       .filter((log) => log.routineExerciseId === exercise.id)
       .flatMap((log) => {
         const session = sessionById.get(log.sessionId)
-        if (!session) return []
+        if (!session || session.status !== 'completed') return []
 
         return [
           {

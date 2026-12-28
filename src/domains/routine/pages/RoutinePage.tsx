@@ -183,7 +183,7 @@ export function RoutinePage() {
           importDisabled={isPending}
           onCreate={createAndActivateRoutine}
           onExport={() => {
-            if (bundle) void exportRoutineJson(bundle.routine.id)
+            if (bundle) runRoutineAction(() => exportRoutineJson(bundle.routine.id), 'Rutina exportada')
           }}
           onImport={() => importInputRef.current?.click()}
         />

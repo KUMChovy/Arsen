@@ -82,7 +82,7 @@ describe('workout services snapshots', () => {
 
     await applyLastCompletedSessionToRoutine({ date: '2026-08-11', dayId: exercise.dayId, routineId: exercise.routineId })
 
-    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 75, targetSets: 2, repsMin: 9, repsMax: 11 })
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 75, targetSets: 3, repsMin: 8, repsMax: 10, recommendedRir: 2 })
   })
 
   it('ignores sessions from another routine or day, later dates, and drafts', async () => {
@@ -112,7 +112,7 @@ describe('workout services snapshots', () => {
 
     await applyLastCompletedSessionToRoutine({ date: '2026-08-11', dayId: exercise.dayId, routineId: exercise.routineId })
 
-    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 50, targetSets: 1, repsMin: 8, repsMax: 8 })
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 50, targetSets: 3, repsMin: 8, repsMax: 10, recommendedRir: 2 })
   })
 
   it('preserves routine values when the latest completed session has no valid main-set data', async () => {
@@ -141,7 +141,7 @@ describe('workout services snapshots', () => {
 
     await applyLastCompletedSessionToRoutine(current)
 
-    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 80, targetSets: 1, repsMin: 12, repsMax: 12 })
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 80, targetSets: 3, repsMin: 8, repsMax: 10, recommendedRir: 2 })
     expect((await db.workoutSessions.where('[date+dayId]').equals([current.date, current.dayId]).first())?.sessionExercises).toEqual(snapshot)
   })
 
@@ -154,7 +154,20 @@ describe('workout services snapshots', () => {
 
     await applyLastCompletedSessionToRoutine({ date: today.date, dayId: today.dayId, routineId: today.routineId })
 
-    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 77.5, targetSets: 1, repsMin: 9, repsMax: 9 })
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 77.5, targetSets: 3, repsMin: 8, repsMax: 10, recommendedRir: 2 })
+  })
+
+  it('refreshes only routine weight when a completed historical set is edited', async () => {
+    const exercise = routineExercise({ currentWeightKg: 60, targetSets: 4, repsMin: 6, repsMax: 9, recommendedRir: 3 })
+    await db.routineExercises.put(exercise)
+    const input = { date: '2026-08-10', dayId: exercise.dayId, displayUnit: 'kg' as const, exercise, routineId: exercise.routineId }
+    const logged = await registerMainSetForExercise({ ...input, reps: 10, rir: 1, weightKg: 70 })
+    await completeSessionForDay(input)
+    await applyLastCompletedSessionToRoutine({ date: '2026-08-11', dayId: exercise.dayId, routineId: exercise.routineId })
+
+    await updateHistoricalSet({ setLogId: logged.setLogId, reps: 10, rir: 1, weightKg: 82.5 })
+
+    expect(await db.routineExercises.get(exercise.id)).toMatchObject({ currentWeightKg: 82.5, targetSets: 4, repsMin: 6, repsMax: 9, recommendedRir: 3 })
   })
 
   it('does not rewrite unchanged derived routine values', async () => {

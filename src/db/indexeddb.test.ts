@@ -18,6 +18,7 @@ import {
   getTrainingDates,
 } from '../domains/progress/repository'
 import {
+  completeSessionForDay,
   deleteMainSet,
   deleteWorkoutSession,
   moveMainSetToExercise,
@@ -268,6 +269,8 @@ describe('IndexedDB integration', () => {
       routineId: routineA.id,
       weightKg: 62.5,
     })
+    await completeSessionForDay({ date: '2026-08-10', dayId: dayA.id, displayUnit: 'kg', routineId: routineA.id })
+    await completeSessionForDay({ date: '2026-08-12', dayId: dayA.id, displayUnit: 'kg', routineId: routineA.id })
 
     const references = await getLastSessionReferencesForDay({
       date: '2026-08-13',
@@ -305,6 +308,7 @@ describe('IndexedDB integration', () => {
       routineId: routineA.id,
       weightKg: 60,
     })
+    await completeSessionForDay({ date: '2026-08-10', dayId: dayA.id, displayUnit: 'kg', routineId: routineA.id })
     await db.workoutSessions.put({
       createdAt: now,
       date: '2026-08-12',

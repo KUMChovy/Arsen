@@ -4,11 +4,14 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WeightIncreaseRecommendation } from '../../../shared/calculations/progression'
+import type { LastSessionReference } from '../../workout/types'
 import type { RoutineExercise } from '../types'
 import { RoutineDayDetailPage } from './RoutineDayDetailPage'
-import { getOrCreateSessionForDay } from '../../workout/services'
+import { applyLastCompletedSessionToRoutine, getOrCreateSessionForDay } from '../../workout/services'
 
 const routineDayMocks = vi.hoisted(() => ({
+  lastSessionReferences: new Map<string, LastSessionReference>(),
+  receivedExerciseValues: [] as Array<Pick<RoutineExercise, 'currentWeightKg' | 'recommendedRir' | 'repsMax' | 'repsMin' | 'targetSets'>>,
   weightIncreaseRecommendations: [] as WeightIncreaseRecommendation[],
 }))
 
@@ -29,10 +32,17 @@ vi.mock('../hooks', () => ({
 }))
 
 vi.mock('../../workout/hooks', () => ({
-  useWeightIncreaseRecommendations: () => routineDayMocks.weightIncreaseRecommendations,
+  useLastSessionReferencesForDay: () => routineDayMocks.lastSessionReferences,
+  useWeightIncreaseRecommendations: (exercises: RoutineExercise[]) => {
+    routineDayMocks.receivedExerciseValues = exercises
+    return routineDayMocks.weightIncreaseRecommendations
+  },
 }))
 
-vi.mock('../../workout/services', () => ({ getOrCreateSessionForDay: vi.fn(() => Promise.resolve('session-1')) }))
+vi.mock('../../workout/services', () => ({
+  applyLastCompletedSessionToRoutine: vi.fn(() => Promise.resolve()),
+  getOrCreateSessionForDay: vi.fn(() => Promise.resolve('session-1')),
+}))
 vi.mock('../../settings/services', () => ({ getAppSettings: vi.fn(() => Promise.resolve({ preferredUnit: 'kg' })) }))
 
 describe('RoutineDayDetailPage', () => {
@@ -42,6 +52,8 @@ describe('RoutineDayDetailPage', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    routineDayMocks.lastSessionReferences = new Map()
+    routineDayMocks.receivedExerciseValues = []
     routineDayMocks.weightIncreaseRecommendations = []
   })
 
@@ -72,6 +84,44 @@ describe('RoutineDayDetailPage', () => {
     )
 
     expect(screen.queryByText(/Listo para subir peso/i)).not.toBeInTheDocument()
+  })
+
+  it('uses the latest completed history weight while keeping user targets', () => {
+    routineDayMocks.lastSessionReferences = new Map([[exercise.id, {
+      date: '2026-12-01',
+      sets: [{ dropSets: [], set: { ...mainSet, weightKg: 72.5 } }],
+    }]])
+
+    render(<MemoryRouter><RoutineDayDetailPage /></MemoryRouter>)
+
+    fireEvent.click(screen.getByRole('button', { name: /Press inclinado/i }))
+    expect(screen.getByText('72.5 kg')).toBeInTheDocument()
+    expect(routineDayMocks.receivedExerciseValues[0]).toMatchObject({
+      currentWeightKg: 72.5,
+      targetSets: exercise.targetSets,
+      repsMin: exercise.repsMin,
+      repsMax: exercise.repsMax,
+      recommendedRir: exercise.recommendedRir,
+    })
+    expect(applyLastCompletedSessionToRoutine).toHaveBeenCalledWith(expect.objectContaining({ dayId: exercise.dayId, routineId: exercise.routineId }))
+  })
+
+  it('reacts when the latest session weight changes in history', () => {
+    routineDayMocks.lastSessionReferences = new Map([[exercise.id, {
+      date: '2026-12-01',
+      sets: [{ dropSets: [], set: { ...mainSet, weightKg: 72.5 } }],
+    }]])
+    const view = render(<MemoryRouter><RoutineDayDetailPage /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: /Press inclinado/i }))
+    expect(screen.getByText('72.5 kg')).toBeInTheDocument()
+
+    routineDayMocks.lastSessionReferences = new Map([[exercise.id, {
+      date: '2026-12-01',
+      sets: [{ dropSets: [], set: { ...mainSet, weightKg: 77.5 } }],
+    }]])
+    view.rerender(<MemoryRouter><RoutineDayDetailPage /></MemoryRouter>)
+
+    expect(screen.getByText('77.5 kg')).toBeInTheDocument()
   })
 
   it('opens warmup description from the expanded exercise detail', () => {
@@ -127,4 +177,17 @@ const weightIncreaseRecommendation: WeightIncreaseRecommendation = {
   exerciseName: exercise.name,
   reason: 'Ultimas 2 sesiones con 10+ reps y RIR 2+',
   suggestedIncreaseLabel: '+2.5 kg',
+}
+
+const mainSet = {
+  createdAt: '2026-12-01T00:00:00.000Z',
+  displayUnit: 'kg' as const,
+  exerciseLogId: 'log-1',
+  id: 'set-1',
+  kind: 'main' as const,
+  order: 0,
+  reps: 10,
+  rir: 2,
+  updatedAt: '2026-12-01T00:00:00.000Z',
+  weightKg: 70,
 }

@@ -40,7 +40,7 @@ export async function exportRoutineJson(routineId: string) {
       weeklyVolumeTargets: await db.weeklyVolumeTargets.where('routineId').equals(routineId).toArray(),
     }
   })
-  downloadJson(`arsen-rutina-${data.routine.name.replaceAll(' ', '-').toLowerCase()}.json`, data)
+  await downloadJson(`arsen-rutina-${data.routine.name.replaceAll(' ', '-').toLowerCase()}.json`, data)
 }
 
 /**

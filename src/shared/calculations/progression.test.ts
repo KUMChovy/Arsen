@@ -50,6 +50,15 @@ describe('progression calculations', () => {
     ).toBeNull()
   })
 
+  it('does not recommend when target sets use different weights', () => {
+    const recommendation = getWeightIncreaseRecommendation(exercise, [
+      session('2026-07-18', [set(0, 60, 10, 2), set(1, 60, 10, 2), set(2, 57.5, 10, 2)]),
+      session('2026-07-20', [set(0, 62.5, 10, 2), set(1, 62.5, 10, 2), set(2, 60, 10, 2)]),
+    ])
+
+    expect(recommendation).toBeNull()
+  })
+
   it('does not recommend with missing or invalid weight data', () => {
     expect(
       getWeightIncreaseRecommendation(exercise, [

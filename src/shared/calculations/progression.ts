@@ -40,7 +40,12 @@ export function getWeightIncreaseRecommendation(
     .slice(0, 2)
 
   if (recent.length < 2) return null
-  if (!recent.every((session) => session.sets.every((set) => isProgressionSetReady(set, repTarget, rirTarget)))) return null
+  if (!recent.every((session) => {
+    const targetWeight = session.sets[0]?.weightKg
+    return Number.isFinite(targetWeight) && session.sets.every((set) =>
+      set.weightKg === targetWeight && isProgressionSetReady(set, repTarget, rirTarget),
+    )
+  })) return null
 
   const latestWeight = Math.max(...recent[0]!.sets.map((set) => set.weightKg))
 

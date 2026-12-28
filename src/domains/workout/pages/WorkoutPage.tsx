@@ -65,13 +65,39 @@ export function WorkoutPage() {
   const workoutDay = useWorkoutDayById(selectedDayId)
   const routineExercises = workoutDay?.dayExercises ?? []
   const dailyProgress = useWorkoutProgress(dateKey, workoutDay?.day.id, routineExercises)
-  const dayExercises = dailyProgress.progress?.session?.sessionExercises ?? routineExercises
+  const savedSessionExercises = dailyProgress.progress?.session?.sessionExercises
+  const routineExerciseById = new Map(routineExercises.map((exercise) => [exercise.id, exercise]))
+  const baseDayExercises = savedSessionExercises?.map((exercise) => {
+    const routineExercise = routineExerciseById.get(exercise.id)
+    return routineExercise ? { ...exercise, currentWeightKg: routineExercise.currentWeightKg } : exercise
+  }) ?? routineExercises
   const appSettings = useLiveQuery(() => getAppSettings(), [], undefined)
   const lastSessionReferences = useLastSessionReferencesForDay({
     date: dateKey,
     dayId: workoutDay?.day.id,
-    exercises: dayExercises,
+    exercises: baseDayExercises,
     routineId: workoutDay?.routine.id,
+  })
+  const historyWeightSignature = baseDayExercises.map((exercise) => {
+    const reference = lastSessionReferences.get(exercise.id)
+    const lastSet = reference?.sets.at(-1)?.set
+    return `${exercise.id}:${reference?.date ?? ''}:${lastSet?.id ?? ''}:${lastSet?.weightKg ?? ''}`
+  }).join('|')
+  const dayExercises = useMemo(() => baseDayExercises.map((exercise) => {
+    const lastSet = lastSessionReferences.get(exercise.id)?.sets.at(-1)?.set
+    return lastSet && Number.isFinite(lastSet.weightKg) && lastSet.weightKg >= 0
+      ? { ...exercise, currentWeightKg: lastSet.weightKg }
+      : exercise
+  }), [baseDayExercises, historyWeightSignature])
+  const progressionExercises = dayExercises.map((exercise) => {
+    const routineExercise = routineExerciseById.get(exercise.id)
+    return routineExercise ? {
+      ...exercise,
+      targetSets: routineExercise.targetSets,
+      repsMin: routineExercise.repsMin,
+      repsMax: routineExercise.repsMax,
+      recommendedRir: routineExercise.recommendedRir,
+    } : exercise
   })
   const rotationStatus = useWorkoutRotationStatus({
     activeRoutineId,
@@ -79,7 +105,7 @@ export function WorkoutPage() {
     days,
     todayWeekday: selectedDate.getDay(),
   })
-  const weightIncreaseRecommendations = useWeightIncreaseRecommendations(dayExercises)
+  const weightIncreaseRecommendations = useWeightIncreaseRecommendations(progressionExercises)
   const deload = useDeloadOverview()
   const [selectedExerciseId, setSelectedExerciseId] = useState<string | null>(null)
   const [duplicateSet, setDuplicateSet] = useState<SetLog | null>(null)
@@ -126,7 +152,7 @@ export function WorkoutPage() {
   const completedCount = dailyProgress.completedCount
   const totalCount = dayExercises.length
   const completionKey = `${dateKey}:${workoutDay?.day.id ?? ''}`
-  const routineSyncKey = workoutDay ? `${dateKey}:${workoutDay.routine.id}:${workoutDay.day.id}` : ''
+  const routineSyncKey = workoutDay ? `${dateKey}:${workoutDay.routine.id}:${workoutDay.day.id}:${historyWeightSignature}` : ''
   useEffect(() => {
     if (!workoutDay || !routineSyncKey || !dailyProgress.progress || actionBusy || actionPending.current) return
     if (routineSyncAttempts.current.has(routineSyncKey)) return
